@@ -16,6 +16,7 @@ import math
 import os
 import queue
 import random
+import re
 import ssl
 import sys
 import threading
@@ -391,6 +392,187 @@ def executar_geracao(chave, draws, concurso, qtd, pesos):
 
 
 # ----------------------------------------------------------------------------
+# CONFERÊNCIA DE JOGOS
+# ----------------------------------------------------------------------------
+MEUS_JOGOS_DIR = os.path.join(CACHE_DIR, "meus_jogos")
+
+# Nome da faixa de premiação por número de acertos (só as que premiam)
+FAIXAS = {
+    "megasena": {4: "Quadra", 5: "Quina", 6: "Sena"},
+    "lotofacil": {11: "11 pontos", 12: "12 pontos", 13: "13 pontos", 14: "14 pontos", 15: "15 pontos"},
+    "quina": {2: "Duque", 3: "Terno", 4: "Quadra", 5: "Quina"},
+}
+
+_SO_NUMEROS = re.compile(r"^[\d\s,;.\-–—|/]*$")
+_ROTULO = re.compile(r"^\s*jogo\s*\d+\s*[:.\-–)]?", re.IGNORECASE)
+
+
+def _validar_dezenas(nums, chave):
+    """Retorna texto do problema ou None se o jogo é válido."""
+    cfg = JOGOS[chave]
+    if len(nums) != cfg["dezenas"]:
+        return f"tem {len(nums)} dezenas (esperado {cfg['dezenas']})"
+    if len(set(nums)) != len(nums):
+        return "tem dezenas repetidas"
+    fora = [n for n in nums if not 1 <= n <= cfg["universo"]]
+    if fora:
+        return f"tem dezena fora de 1–{cfg['universo']}: {', '.join(f'{n:02d}' for n in fora)}"
+    return None
+
+
+def parse_jogos(texto, chave):
+    """Lê um jogo por linha. Aceita separadores variados e rótulos como 'Jogo 01:'.
+    Retorna (lista_de_jogos, avisos). Linhas com letras (títulos) são ignoradas."""
+    jogos, avisos = [], []
+    for i, linha in enumerate(texto.splitlines(), 1):
+        t = re.sub(r"\(.*?\)", " ", linha)      # remove "(acertos: 8)" etc.
+        t = _ROTULO.sub(" ", t)
+        if not t.strip() or not _SO_NUMEROS.match(t):
+            continue
+        nums = [int(x) for x in re.findall(r"\d+", t)]
+        if not nums:
+            continue
+        erro = _validar_dezenas(nums, chave)
+        if erro:
+            avisos.append(f"Linha {i}: {erro} — ignorada.")
+            continue
+        jogos.append(sorted(nums))
+    vistos, rep = set(), 0
+    for j in jogos:
+        rep += tuple(j) in vistos
+        vistos.add(tuple(j))
+    if rep:
+        avisos.append(f"Atenção: {rep} jogo(s) repetido(s) na lista.")
+    return jogos, avisos
+
+
+def parse_dezenas_sorteadas(texto, chave):
+    """Lê as dezenas sorteadas digitadas. Retorna (lista, erro)."""
+    nums = [int(x) for x in re.findall(r"\d+", texto or "")]
+    if not nums:
+        return None, None
+    erro = _validar_dezenas(nums, chave)
+    if erro:
+        return None, f"Resultado informado {erro}."
+    return sorted(nums), None
+
+
+def ler_jogos_arquivo(caminho, chave):
+    """Importa .json (formato do app), .csv (colunas d1..dN) ou .txt/qualquer texto.
+    Retorna (jogos, avisos, meta) — meta pode trazer 'jogo' e 'concurso'."""
+    ext = os.path.splitext(caminho)[1].lower()
+    with open(caminho, "r", encoding="utf-8-sig") as f:
+        bruto = f.read()
+    meta = {}
+    if ext == ".json":
+        d = json.loads(bruto)
+        lista = d.get("jogos", []) if isinstance(d, dict) else d
+        if isinstance(d, dict):
+            meta = {k: d[k] for k in ("jogo", "concurso") if k in d}
+        alvo = meta.get("jogo", chave)
+        linhas = []
+        for it in lista:
+            dz = it.get("dezenas", []) if isinstance(it, dict) else it
+            linhas.append(" ".join(str(int(x)) for x in dz))
+        jogos, avisos = parse_jogos("\n".join(linhas), alvo if alvo in JOGOS else chave)
+        return jogos, avisos, meta
+    if ext == ".csv":
+        linhas = [l for l in bruto.splitlines() if l.strip()]
+        sep = ";" if linhas and linhas[0].count(";") >= linhas[0].count(",") else ","
+        cab = [c.strip().lower() for c in linhas[0].split(sep)] if linhas else []
+        idx = [i for i, c in enumerate(cab) if re.fullmatch(r"d\d+", c)]
+        corpo = linhas[1:] if cab and not cab[0].isdigit() else linhas
+        saida = []
+        for l in corpo:
+            campos = l.split(sep)
+            if idx:
+                campos = [campos[i] for i in idx if i < len(campos)]
+            elif cab and not cab[0].isdigit():
+                campos = campos[1:]
+            saida.append(" ".join(campos))
+        jogos, avisos = parse_jogos("\n".join(saida), chave)
+        return jogos, avisos, meta
+    jogos, avisos = parse_jogos(bruto, chave)
+    return jogos, avisos, meta
+
+
+def salvar_jogos_arquivo(caminho, chave, concurso, jogos):
+    ext = os.path.splitext(caminho)[1].lower()
+    K = JOGOS[chave]["dezenas"]
+    if ext == ".json":
+        with open(caminho, "w", encoding="utf-8") as f:
+            json.dump({"jogo": chave, "concurso": concurso,
+                       "jogos": [{"numero": i, "dezenas": j} for i, j in enumerate(jogos, 1)]},
+                      f, ensure_ascii=False, indent=1)
+    elif ext == ".csv":
+        with open(caminho, "w", encoding="utf-8-sig", newline="") as f:
+            f.write("jogo;" + ";".join(f"d{i}" for i in range(1, K + 1)) + "\n")
+            for i, j in enumerate(jogos, 1):
+                f.write(f"{i};" + ";".join(f"{n:02d}" for n in j) + "\n")
+    else:
+        with open(caminho, "w", encoding="utf-8-sig") as f:
+            f.write("\n".join(f"Jogo {i:03d}: " + " ".join(f"{n:02d}" for n in j)
+                              for i, j in enumerate(jogos, 1)) + "\n")
+
+
+def conferir_jogos(jogos, sorteadas, chave):
+    """Compara cada jogo com as dezenas sorteadas. Resultado ordenado por acertos (desc)."""
+    rs = set(sorteadas)
+    faixas = FAIXAS[chave]
+    itens = []
+    for i, d in enumerate(jogos, 1):
+        ac = sorted(rs & set(d))
+        itens.append({"numero": i, "dezenas": d, "acertos": len(ac), "acertadas": ac,
+                      "faixa": faixas.get(len(ac))})
+    itens.sort(key=lambda x: (-x["acertos"], x["numero"]))
+    dist = Counter(x["acertos"] for x in itens)
+    premiados = sum(1 for x in itens if x["faixa"])
+    return {
+        "chave": chave, "sorteadas": sorted(rs), "itens": itens, "distribuicao": dict(dist),
+        "total": len(itens), "premiados": premiados,
+        "melhor": itens[0]["acertos"] if itens else 0,
+        "por_faixa": {n: dist.get(a, 0) for a, n in faixas.items()},
+    }
+
+
+def buscar_resultado(chave, concurso, draws=None):
+    """Resultado oficial de um concurso: base local primeiro, depois a API.
+    Retorna (sorteio|None, mensagem_de_erro|None)."""
+    for d in (draws or []):
+        if d["concurso"] == concurso:
+            return d, None
+    p, erro = _buscar(JOGOS[chave]["api"], f"/{concurso}")
+    if p and p["concurso"] == concurso:
+        return p, None
+    if erro is None or p:
+        return None, f"Concurso {concurso} não encontrado (talvez ainda não tenha sido sorteado)."
+    return None, (f"Concurso {concurso} indisponível ({type(erro).__name__}). "
+                  f"Se ainda não foi sorteado, tente após o sorteio; senão digite as dezenas manualmente.")
+
+
+def texto_conferencia(conf, concurso, so_premiados=False, csv=False):
+    cfg = JOGOS[conf["chave"]]
+    itens = [x for x in conf["itens"] if x["faixa"]] if so_premiados else conf["itens"]
+    if csv:
+        L = ["jogo;" + ";".join(f"d{i}" for i in range(1, cfg["dezenas"] + 1)) + ";acertos;faixa;dezenas_acertadas"]
+        for x in itens:
+            L.append(f"{x['numero']};" + ";".join(f"{n:02d}" for n in x["dezenas"]) +
+                     f";{x['acertos']};{x['faixa'] or ''};" + " ".join(f"{n:02d}" for n in x["acertadas"]))
+        return "\n".join(L)
+    L = [f"{cfg['nome']} — conferência do concurso {concurso}",
+         "Dezenas sorteadas: " + " ".join(f"{n:02d}" for n in conf["sorteadas"]),
+         f"Jogos conferidos: {conf['total']}  |  premiados: {conf['premiados']}  |  melhor: {conf['melhor']} acertos"]
+    for nome, q in conf["por_faixa"].items():
+        L.append(f"  {nome}: {q}")
+    L.append("")
+    for x in itens:
+        faixa = f"  [{x['faixa']}]" if x["faixa"] else ""
+        L.append(f"Jogo {x['numero']:03d}: " + " ".join(f"{n:02d}" for n in x["dezenas"]) +
+                 f"  → {x['acertos']} acertos{faixa}")
+    return "\n".join(L)
+
+
+# ----------------------------------------------------------------------------
 # INTERFACE
 # ----------------------------------------------------------------------------
 def rodar_gui():
@@ -422,6 +604,11 @@ def rodar_gui():
             self.atualizando = set()
             self.resultado = None
             self.pesos_vars = {}
+            self.conf = None              # última conferência exibida
+            self.conf_concurso = None
+            self.modo = "gerar"
+            self._conferir_apos_buscar = False
+            self._scroll_alvo = None
 
             self._montar()
             self._trocar_jogo("megasena")
@@ -438,7 +625,15 @@ def rodar_gui():
                                     font=(FONTE, 10), fg="white")
             self.lbl_sub.pack(side="left", pady=(14, 0))
 
-            corpo = tk.Frame(self, bg=BG)
+            # alternância de modo (Gerar / Conferir)
+            self.btns_modo = {}
+            for k, txt in (("conferir", "✔  CONFERIR"), ("gerar", "★  GERAR")):
+                b = tk.Button(self.header, text=txt, font=(FONTE, 10, "bold"), bd=0, cursor="hand2",
+                              padx=16, pady=8, command=lambda kk=k: self._modo(kk))
+                b.pack(side="right", padx=(0, 10), pady=20)
+                self.btns_modo[k] = b
+
+            self.corpo_gerar = corpo = tk.Frame(self, bg=BG)
             corpo.pack(fill="both", expand=True, padx=14, pady=12)
 
             # painel esquerdo
@@ -515,11 +710,13 @@ def rodar_gui():
             self.canvas.configure(yscrollcommand=sb.set)
             sb.pack(side="right", fill="y")
             self.canvas.pack(side="left", fill="both", expand=True)
-            self.canvas.bind("<Enter>", lambda e: self._bind_scroll(True))
-            self.canvas.bind("<Leave>", lambda e: self._bind_scroll(False))
+            self.canvas.bind("<Enter>", lambda e: self._bind_scroll(True, self.canvas))
+            self.canvas.bind("<Leave>", lambda e: self._bind_scroll(False, self.canvas))
             self.canvas.bind("<Configure>", lambda e: self._redesenhar())
 
-            rodape = tk.Frame(self, bg=BG)
+            self._montar_conferir()
+
+            self.rodape = rodape = tk.Frame(self, bg=BG)
             rodape.pack(fill="x", padx=14, pady=(0, 8))
             self.status = tk.StringVar(value="Pronto.")
             tk.Label(rodape, textvariable=self.status, font=(FONTE, 9), fg=CINZA, bg=BG).pack(side="left")
@@ -528,18 +725,39 @@ def rodar_gui():
                      font=(FONTE, 8), fg=CINZA, bg=BG).pack(side="right")
 
         # ---------- scroll ----------
-        def _bind_scroll(self, on):
+        def _bind_scroll(self, on, canvas=None):
             if on:
+                self._scroll_alvo = canvas or self.canvas
                 self.bind_all("<MouseWheel>", self._wheel)
-                self.bind_all("<Button-4>", lambda e: self.canvas.yview_scroll(-2, "units"))
-                self.bind_all("<Button-5>", lambda e: self.canvas.yview_scroll(2, "units"))
+                self.bind_all("<Button-4>", lambda e: self._scroll_alvo.yview_scroll(-2, "units"))
+                self.bind_all("<Button-5>", lambda e: self._scroll_alvo.yview_scroll(2, "units"))
             else:
                 self.unbind_all("<MouseWheel>")
                 self.unbind_all("<Button-4>")
                 self.unbind_all("<Button-5>")
 
         def _wheel(self, e):
-            self.canvas.yview_scroll(int(-e.delta / 120) * 2, "units")
+            (self._scroll_alvo or self.canvas).yview_scroll(int(-e.delta / 120) * 2, "units")
+
+        # ---------- alternância de modo ----------
+        def _modo(self, m):
+            self.modo = m
+            if m == "gerar":
+                self.corpo_conf.pack_forget()
+                self.corpo_gerar.pack(fill="both", expand=True, padx=14, pady=12, before=self.rodape)
+            else:
+                self.corpo_gerar.pack_forget()
+                self.corpo_conf.pack(fill="both", expand=True, padx=14, pady=12, before=self.rodape)
+            self._estilo_modo()
+            self._redesenhar_conf()
+
+        def _estilo_modo(self):
+            cfg = self._cfg()
+            for k, b in self.btns_modo.items():
+                if k == self.modo:
+                    b.configure(bg="white", fg=cfg["escura"], activebackground="white", activeforeground=cfg["escura"])
+                else:
+                    b.configure(bg=cfg["escura"], fg="white", activebackground=cfg["escura"], activeforeground="white")
 
         # ---------- estado ----------
         def _cfg(self):
@@ -569,6 +787,10 @@ def rodar_gui():
             self._info_base()
             self.resultado = None
             self._redesenhar()
+            self._estilo_conferir()
+            self.conf = None
+            self._set_conc_conf_padrao()
+            self._redesenhar_conf()
             if chave not in self.atualizadas:
                 self._atualizar(chave)
 
@@ -661,6 +883,27 @@ def rodar_gui():
                         if chave == self.chave:
                             self._set_conc_padrao()
                             self._info_base()
+                            if not self.ent_conc2.get().strip():
+                                self._set_conc_conf_padrao()
+                    elif t == "resultado_oficial":
+                        _, chave, concurso, sorteio, erro = msg
+                        self._ocupado(-1)
+                        if chave != self.chave or self._conc_conf() != concurso:
+                            continue  # usuário já mudou de jogo/concurso; descarta
+                        if sorteio:
+                            self.ent_res.delete(0, "end")
+                            self.ent_res.insert(0, " ".join(f"{n:02d}" for n in sorteio["dezenas"]))
+                            self._res_auto_texto = self.ent_res.get().strip()
+                            self.status.set(f"Resultado oficial do concurso {concurso} carregado ({sorteio['data']}).")
+                            if self._conferir_apos_buscar:
+                                self._conferir_apos_buscar = False
+                                self._conferir()
+                        else:
+                            self._conferir_apos_buscar = False
+                            self.status.set(erro or "Resultado indisponível.")
+                            messagebox.showinfo(
+                                "Resultado indisponível",
+                                f"{erro}\n\nVocê também pode digitar as dezenas sorteadas no campo “Resultado sorteado”.")
                     elif t == "erro_base":
                         _, chave, e = msg
                         self.atualizando.discard(chave)
@@ -684,9 +927,10 @@ def rodar_gui():
             self.after(120, self._poll)
 
         # ---------- desenho ----------
-        def _bola(self, x, y, n, fill, fg="white", r=16):
-            self.canvas.create_oval(x - r, y - r, x + r, y + r, fill=fill, outline="")
-            self.canvas.create_text(x, y, text=f"{n:02d}", fill=fg, font=(FONTE, 10, "bold"))
+        def _bola(self, x, y, n, fill, fg="white", r=16, canvas=None, outline=""):
+            cv = canvas or self.canvas
+            cv.create_oval(x - r, y - r, x + r, y + r, fill=fill, outline=outline)
+            cv.create_text(x, y, text=f"{n:02d}", fill=fg, font=(FONTE, 10 if r > 13 else 9, "bold"))
 
         def _redesenhar(self):
             c = self.canvas
@@ -755,6 +999,357 @@ def rodar_gui():
                               fill="#b45309" if "acertos" in j else CINZA)
                 y += 70
             c.configure(scrollregion=(0, 0, W, y + 20))
+
+        # ---------- modo CONFERIR ----------
+        def _montar_conferir(self):
+            self.corpo_conf = tk.Frame(self, bg=BG)
+            esq = tk.Frame(self.corpo_conf, bg=CARD, width=340)
+            esq.pack(side="left", fill="y", padx=(0, 12))
+            esq.pack_propagate(False)
+            pad = {"padx": 16}
+
+            def rotulo(t, top=8):
+                tk.Label(esq, text=t, font=(FONTE, 9, "bold"), fg=CINZA, bg=CARD).pack(anchor="w", pady=(top, 3), **pad)
+
+            def botao(pai, txt, cmd, **kw):
+                return tk.Button(pai, text=txt, font=(FONTE, 9), bd=0, cursor="hand2", pady=5, command=cmd, **kw)
+
+            rotulo("JOGO")
+            self.btns_jogo_conf = {}
+            linha = tk.Frame(esq, bg=CARD)
+            linha.pack(fill="x", **pad)
+            for k, cfg in JOGOS.items():
+                b = tk.Button(linha, text=cfg["nome"], font=(FONTE, 10, "bold"), bd=0, cursor="hand2",
+                              padx=6, pady=8, command=lambda kk=k: self._trocar_jogo(kk))
+                b.pack(side="left", expand=True, fill="x", padx=2)
+                self.btns_jogo_conf[k] = b
+
+            rotulo("NÚMERO DO CONCURSO")
+            self.var_conc2 = tk.StringVar()
+            self.ent_conc2 = tk.Entry(esq, textvariable=self.var_conc2, font=(FONTE, 15, "bold"),
+                                      relief="solid", bd=1, justify="center")
+            self.ent_conc2.pack(fill="x", ipady=4, **pad)
+
+            rotulo("RESULTADO SORTEADO")
+            self.ent_res = tk.Entry(esq, font=(FONTE, 10), relief="solid", bd=1)
+            self.ent_res.pack(fill="x", ipady=5, **pad)
+            tk.Label(esq, text="Em branco: o app busca o resultado oficial. Ou digite as dezenas.",
+                     font=(FONTE, 8), fg=CINZA, bg=CARD, wraplength=300, justify="left").pack(anchor="w", pady=(2, 4), **pad)
+            self.btn_buscar = botao(esq, "Buscar resultado oficial", self._buscar_oficial)
+            self.btn_buscar.pack(fill="x", **pad)
+            self._res_auto_texto = None
+            self.var_conc2.trace_add("write", self._conc2_mudou)
+
+            rotulo("MEUS JOGOS  (um por linha)", top=10)
+            quadro = tk.Frame(esq, bg=CARD)
+            quadro.pack(fill="x", **pad)
+            self.txt_jogos = tk.Text(quadro, height=9, width=10, font=("Consolas", 9), relief="solid", bd=1,
+                                     wrap="none", undo=True)
+            sb = ttk.Scrollbar(quadro, orient="vertical", command=self.txt_jogos.yview)
+            self.txt_jogos.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            self.txt_jogos.pack(side="left", fill="x", expand=True)
+
+            l1 = tk.Frame(esq, bg=CARD)
+            l1.pack(fill="x", pady=(5, 0), **pad)
+            self.btn_import = botao(l1, "Importar…", self._importar)
+            self.btn_import.pack(side="left", expand=True, fill="x", padx=(0, 3))
+            self.btn_usar = botao(l1, "Usar jogos gerados", self._usar_gerados)
+            self.btn_usar.pack(side="left", expand=True, fill="x", padx=(3, 0))
+            l2 = tk.Frame(esq, bg=CARD)
+            l2.pack(fill="x", pady=(4, 0), **pad)
+            self.btn_salvar_j = botao(l2, "Salvar jogos…", self._salvar_jogos)
+            self.btn_salvar_j.pack(side="left", expand=True, fill="x", padx=(0, 3))
+            self.btn_limpar = botao(l2, "Limpar", self._limpar_jogos)
+            self.btn_limpar.pack(side="left", expand=True, fill="x", padx=(3, 0))
+            self.lbl_njogos = tk.Label(esq, text="Cole aqui ou use Importar (json, csv, txt).", font=(FONTE, 8),
+                                       fg=CINZA, bg=CARD, wraplength=300, justify="left")
+            self.lbl_njogos.pack(anchor="w", pady=(5, 0), **pad)
+
+            self.btn_conferir = tk.Button(esq, text="CONFERIR JOGOS", font=(FONTE, 13, "bold"), bd=0, fg="white",
+                                          cursor="hand2", pady=9, command=self._conferir)
+            self.btn_conferir.pack(fill="x", pady=(10, 6), **pad)
+
+            # painel direito
+            dir_ = tk.Frame(self.corpo_conf, bg=CARD)
+            dir_.pack(side="left", fill="both", expand=True)
+            barra = tk.Frame(dir_, bg=CARD)
+            barra.pack(fill="x", padx=14, pady=(10, 0))
+            self.lbl_res2 = tk.Label(barra, text="Conferência", font=(FONTE, 12, "bold"), fg=TXT, bg=CARD)
+            self.lbl_res2.pack(side="left")
+            self.btn_export2 = tk.Button(barra, text="Exportar…", font=(FONTE, 9), bd=0, cursor="hand2",
+                                         command=self._exportar_conf, padx=10, pady=4)
+            self.btn_export2.pack(side="right")
+            self.btn_copiar2 = tk.Button(barra, text="Copiar", font=(FONTE, 9), bd=0, cursor="hand2",
+                                         command=self._copiar_conf, padx=10, pady=4)
+            self.btn_copiar2.pack(side="right", padx=6)
+            self.var_so_premiados = tk.BooleanVar(value=False)
+            self.chk_premiados = tk.Checkbutton(barra, text="Só premiados", variable=self.var_so_premiados,
+                                                font=(FONTE, 9), bg=CARD, activebackground=CARD, bd=0,
+                                                command=self._redesenhar_conf)
+            self.chk_premiados.pack(side="right", padx=10)
+
+            quadro2 = tk.Frame(dir_, bg=CARD)
+            quadro2.pack(fill="both", expand=True, padx=6, pady=6)
+            self.canvas2 = tk.Canvas(quadro2, bg=CARD, highlightthickness=0)
+            sb2 = ttk.Scrollbar(quadro2, orient="vertical", command=self.canvas2.yview)
+            self.canvas2.configure(yscrollcommand=sb2.set)
+            sb2.pack(side="right", fill="y")
+            self.canvas2.pack(side="left", fill="both", expand=True)
+            self.canvas2.bind("<Enter>", lambda e: self._bind_scroll(True, self.canvas2))
+            self.canvas2.bind("<Leave>", lambda e: self._bind_scroll(False, self.canvas2))
+            self.canvas2.bind("<Configure>", lambda e: self._redesenhar_conf())
+
+        def _estilo_conferir(self):
+            cfg = self._cfg()
+            for k, b in self.btns_jogo_conf.items():
+                c = JOGOS[k]
+                if k == self.chave:
+                    b.configure(bg=c["cor"], fg="white", activebackground=c["escura"], activeforeground="white")
+                else:
+                    b.configure(bg=c["clara"], fg=c["cor"], activebackground=c["clara"], activeforeground=c["escura"])
+            self.btn_conferir.configure(bg=cfg["cor"], activebackground=cfg["escura"], activeforeground="white")
+            for b in (self.btn_buscar, self.btn_import, self.btn_usar, self.btn_salvar_j, self.btn_limpar,
+                      self.btn_export2, self.btn_copiar2):
+                b.configure(bg=cfg["clara"], fg=cfg["escura"], activebackground=cfg["clara"])
+            self._estilo_modo()
+
+        def _conc_conf(self):
+            try:
+                n = int(self.var_conc2.get().strip())
+                return n if n >= 1 else None
+            except ValueError:
+                return None
+
+        def _set_conc_conf_padrao(self):
+            u = self._ultimo()
+            self.var_conc2.set(str(u["concurso"]) if u else "")
+
+        def _conc2_mudou(self, *_):
+            # se o resultado veio da busca oficial e o concurso mudou, ele deixa de valer
+            if self._res_auto_texto is not None and self.ent_res.get().strip() == self._res_auto_texto:
+                self.ent_res.delete(0, "end")
+            self._res_auto_texto = None
+
+        def _preencher_jogos(self, jogos):
+            self.txt_jogos.delete("1.0", "end")
+            self.txt_jogos.insert("1.0", "\n".join(" ".join(f"{n:02d}" for n in j) for j in jogos))
+
+        def _buscar_oficial(self, conferir=False):
+            conc = self._conc_conf()
+            if conc is None:
+                messagebox.showwarning("Concurso", "Informe o número do concurso.")
+                return
+            self._conferir_apos_buscar = conferir
+            chave, draws = self.chave, self.bases.get(self.chave) or []
+            self._ocupado(+1)
+            self.status.set(f"Buscando o resultado do concurso {conc}...")
+
+            def trabalho():
+                try:
+                    s, e = buscar_resultado(chave, conc, draws)
+                except Exception as ex:
+                    s, e = None, str(ex)
+                self.fila.put(("resultado_oficial", chave, conc, s, e))
+
+            threading.Thread(target=trabalho, daemon=True).start()
+
+        def _importar(self):
+            ini = MEUS_JOGOS_DIR if os.path.isdir(MEUS_JOGOS_DIR) else os.path.expanduser("~")
+            p = filedialog.askopenfilename(title="Importar jogos", initialdir=ini,
+                                           filetypes=[("Jogos (json, csv, txt)", "*.json *.csv *.txt"), ("Todos", "*.*")])
+            if p:
+                self.importar_arquivo(p)
+
+        def importar_arquivo(self, p):
+            try:
+                jogos, avisos, meta = ler_jogos_arquivo(p, self.chave)
+                if not jogos:  # talvez o arquivo seja de outro jogo: tenta detectar
+                    for k in JOGOS:
+                        if k != self.chave:
+                            j2, a2, m2 = ler_jogos_arquivo(p, k)
+                            if j2:
+                                jogos, avisos, meta = j2, a2, dict(m2, jogo=k)
+                                break
+            except Exception as e:
+                messagebox.showerror("Erro ao importar", f"Não consegui ler o arquivo:\n{e}")
+                return
+            if not jogos:
+                messagebox.showwarning("Importar", "Nenhum jogo válido encontrado no arquivo.\n\n" + "\n".join(avisos[:6]))
+                return
+            if meta.get("jogo") in JOGOS and meta["jogo"] != self.chave:
+                self._trocar_jogo(meta["jogo"])
+            if meta.get("concurso"):
+                self.var_conc2.set(str(meta["concurso"]))
+            self._preencher_jogos(jogos)
+            self._info_jogos(len(jogos), avisos)
+            self.status.set(f"{len(jogos)} jogos importados de {os.path.basename(p)}.")
+
+        def _info_jogos(self, n, avisos):
+            t = f"{n} jogo(s) válido(s)"
+            if avisos:
+                t += f" • {len(avisos)} aviso(s): " + " ".join(avisos[:2])
+            self.lbl_njogos.configure(text=t)
+
+        def _usar_gerados(self):
+            r = self.resultado
+            if not r or r["chave"] != self.chave or not r["jogos"]:
+                messagebox.showinfo("Jogos gerados", "Ainda não há jogos gerados para este jogo. Use o modo GERAR primeiro.")
+                return
+            self.var_conc2.set(str(r["concurso"]))
+            self._preencher_jogos([j["dezenas"] for j in r["jogos"]])
+            self._info_jogos(len(r["jogos"]), [])
+
+        def _salvar_jogos(self):
+            jogos, _ = parse_jogos(self.txt_jogos.get("1.0", "end"), self.chave)
+            if not jogos:
+                messagebox.showinfo("Salvar", "Não há jogos válidos para salvar.")
+                return
+            os.makedirs(MEUS_JOGOS_DIR, exist_ok=True)
+            conc = self._conc_conf() or 0
+            p = filedialog.asksaveasfilename(
+                initialdir=MEUS_JOGOS_DIR, initialfile=f"{self.chave}_{conc}", defaultextension=".json",
+                filetypes=[("JSON", "*.json"), ("CSV (Excel)", "*.csv"), ("Texto", "*.txt")])
+            if p:
+                salvar_jogos_arquivo(p, self.chave, conc, jogos)
+                self.status.set(f"{len(jogos)} jogos salvos em {p}")
+
+        def _limpar_jogos(self):
+            self.txt_jogos.delete("1.0", "end")
+            self.lbl_njogos.configure(text="Cole aqui ou use Importar (json, csv, txt).")
+            self.conf = None
+            self._redesenhar_conf()
+
+        def _conferir(self):
+            conc = self._conc_conf()
+            if conc is None:
+                messagebox.showwarning("Concurso", "Informe o número do concurso.")
+                return
+            jogos, avisos = parse_jogos(self.txt_jogos.get("1.0", "end"), self.chave)
+            self._info_jogos(len(jogos), avisos)
+            if not jogos:
+                messagebox.showwarning(
+                    "Meus jogos",
+                    f"Nenhum jogo válido para {self._cfg()['nome']} ({self._cfg()['dezenas']} dezenas por jogo).\n\n"
+                    + "\n".join(avisos[:6]))
+                return
+            sorteadas, erro = parse_dezenas_sorteadas(self.ent_res.get(), self.chave)
+            if erro:
+                messagebox.showwarning("Resultado sorteado", erro)
+                return
+            if sorteadas is None:               # campo vazio: busca o oficial e confere em seguida
+                self._buscar_oficial(conferir=True)
+                return
+            conf = conferir_jogos(jogos, sorteadas, self.chave)
+            oficial = self._res_auto_texto is not None and self.ent_res.get().strip() == self._res_auto_texto
+            conf["origem"] = "resultado oficial" if oficial else "dezenas informadas por você"
+            conf["avisos"] = avisos
+            self.conf, self.conf_concurso = conf, conc
+            self.status.set(f"{conf['total']} jogos conferidos: {conf['premiados']} premiado(s), melhor com {conf['melhor']} acertos.")
+            self._redesenhar_conf()
+            self.canvas2.yview_moveto(0)
+
+        def _redesenhar_conf(self):
+            c = self.canvas2
+            c.delete("all")
+            W = max(c.winfo_width(), 760)
+            conf = self.conf
+            if not conf or conf["chave"] != self.chave:
+                c.create_text(W // 2, 120, font=(FONTE, 13), fill=CINZA, justify="center",
+                              text="Cole seus jogos, informe o concurso\ne clique em CONFERIR JOGOS.")
+                self.lbl_res2.configure(text="Conferência")
+                c.configure(scrollregion=(0, 0, W, 300))
+                return
+            cfg = JOGOS[conf["chave"]]
+            cor, clara, escura = cfg["cor"], cfg["clara"], cfg["escura"]
+            OURO, OURO_TXT = "#f2b705", "#3d2e00"
+            rs = set(conf["sorteadas"])
+            self.lbl_res2.configure(text=f"{cfg['nome']} — conferência do concurso {self.conf_concurso}")
+
+            y = 12
+            c.create_text(16, y, anchor="nw", font=(FONTE, 10, "bold"), fill=escura,
+                          text=f"DEZENAS SORTEADAS  ({conf['origem']})")
+            y += 26
+            for i, n in enumerate(conf["sorteadas"]):
+                self._bola(34 + i * 36, y + 14, n, OURO, OURO_TXT, r=14, canvas=c)
+            y += 42
+
+            c.create_text(16, y, anchor="nw", font=(FONTE, 11, "bold"), fill=TXT,
+                          text=(f"{conf['total']} jogos conferidos   •   {conf['premiados']} premiado(s)   •   "
+                                f"melhor resultado: {conf['melhor']} acertos"))
+            y += 30
+            x = 16
+            for nome, q in conf["por_faixa"].items():
+                ativo = q > 0
+                c.create_rectangle(x, y, x + 118, y + 50, fill=cor if ativo else "#f3f4f6", outline="")
+                c.create_text(x + 59, y + 18, text=str(q), font=(FONTE, 16, "bold"), fill="white" if ativo else "#9ca3af")
+                c.create_text(x + 59, y + 39, text=nome, font=(FONTE, 8), fill="white" if ativo else "#9ca3af")
+                x += 126
+                if x + 118 > W - 24:
+                    x = 16
+                    y += 58
+            y += 62
+            dist = ", ".join(f"{a} acertos: {q}" for a, q in sorted(conf["distribuicao"].items(), reverse=True))
+            c.create_text(16, y, anchor="nw", font=(FONTE, 8), fill=CINZA, width=W - 50, text="Distribuição — " + dist)
+            y += 34
+            for av in conf.get("avisos", [])[:6]:
+                c.create_text(16, y, anchor="nw", font=(FONTE, 8), fill="#b45309", width=W - 50, text=av)
+                y += 16
+            c.create_line(16, y + 4, W - 30, y + 4, fill="#e5e7eb")
+            y += 14
+
+            itens = [x for x in conf["itens"] if x["faixa"]] if self.var_so_premiados.get() else conf["itens"]
+            c.create_text(16, y, anchor="nw", font=(FONTE, 10, "bold"), fill=escura,
+                          text="JOGOS (do maior para o menor número de acertos)")
+            y += 28
+            if not itens:
+                c.create_text(16, y, anchor="nw", font=(FONTE, 11), fill=CINZA, text="Nenhum jogo premiado neste concurso.")
+                y += 30
+            K = cfg["dezenas"]
+            for it in itens:
+                premiado = bool(it["faixa"])
+                if premiado:
+                    c.create_rectangle(10, y - 4, W - 24, y + 34, fill="#fff8e1", outline="")
+                    c.create_rectangle(10, y - 4, 14, y + 34, fill=cor, outline="")
+                elif it["numero"] % 2 == 0:
+                    c.create_rectangle(10, y - 4, W - 24, y + 34, fill="#f9fafb", outline="")
+                c.create_text(22, y + 15, anchor="w", text=f"Jogo {it['numero']:03d}", font=(FONTE, 10, "bold"), fill=escura)
+                c.create_rectangle(96, y + 3, 148, y + 27, fill=cor if premiado else "#e5e7eb", outline="")
+                c.create_text(122, y + 15, text=f"{it['acertos']} ac.", font=(FONTE, 9, "bold"),
+                              fill="white" if premiado else "#4b5563")
+                for k, n in enumerate(it["dezenas"]):
+                    if n in rs:
+                        self._bola(172 + k * 30, y + 15, n, OURO, OURO_TXT, r=12, canvas=c)
+                    else:
+                        self._bola(172 + k * 30, y + 15, n, "white", "#9ca3af", r=12, canvas=c, outline="#d1d5db")
+                if premiado:
+                    c.create_text(172 + K * 30 + 8, y + 15, anchor="w", text=it["faixa"],
+                                  font=(FONTE, 10, "bold"), fill=escura)
+                y += 42
+            c.configure(scrollregion=(0, 0, W, y + 20))
+
+        def _texto_conf(self, csv=False):
+            if not self.conf:
+                return ""
+            return texto_conferencia(self.conf, self.conf_concurso, self.var_so_premiados.get(), csv)
+
+        def _copiar_conf(self):
+            t = self._texto_conf()
+            if t:
+                self.clipboard_clear()
+                self.clipboard_append(t)
+                self.status.set("Conferência copiada para a área de transferência.")
+
+        def _exportar_conf(self):
+            if not self.conf:
+                return
+            p = filedialog.asksaveasfilename(defaultextension=".txt",
+                                             initialfile=f"conferencia_{self.chave}_{self.conf_concurso}",
+                                             filetypes=[("Texto", "*.txt"), ("CSV (Excel)", "*.csv")])
+            if p:
+                with open(p, "w", encoding="utf-8-sig") as f:
+                    f.write(self._texto_conf(csv=p.lower().endswith(".csv")))
+                self.status.set(f"Conferência salva em {p}")
 
         # ---------- exportação ----------
         def _texto(self, csv=False):

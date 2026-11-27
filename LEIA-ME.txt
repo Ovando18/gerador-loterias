@@ -12,3 +12,22 @@ Uso:
     Depois fica em cache em: C:\Users\SEU_USUARIO\.gerador_loterias
   - Se o concurso informado ja foi sorteado, o app faz um teste retroativo
     (usa so dados anteriores a ele) e marca os acertos em amarelo.
+
+CONFERIR JOGOS (botao "CONFERIR" no topo)
+-----------------------------------------
+  1. Escolha o jogo e informe o numero do concurso.
+  2. Coloque seus jogos em "Meus jogos": cole (um jogo por linha, qualquer separador),
+     ou use "Importar..." (json, csv ou txt) ou "Usar jogos gerados".
+     Os jogos do concurso 3840 estao em meus_jogos\lotofacil_3840.json (ao importar, o app
+     ja troca para Lotofacil e preenche o concurso).
+  3. Deixe "Resultado sorteado" em branco para o app buscar o resultado oficial, ou digite
+     as dezenas sorteadas. Clique em CONFERIR JOGOS.
+  4. O app mostra as dezenas sorteadas, quantos jogos premiaram em cada faixa e a lista
+     de jogos do maior para o menor numero de acertos. "Exportar..." salva em TXT/CSV.
+
+  Observacoes:
+  - Cada jogo deve ter a quantidade exata de dezenas (Mega 6, Lotofacil 15, Quina 5).
+    Linhas invalidas sao ignoradas e o motivo aparece nos avisos.
+  - Faixas: Mega (quadra/quina/sena), Lotofacil (11 a 15 pontos), Quina (duque a quina).
+    O app mostra acertos e faixa, nao valores em R$.
+  - "Salvar jogos..." guarda seus jogos em JSON/CSV/TXT (pasta sugerida: .gerador_loterias\meus_jogos).
