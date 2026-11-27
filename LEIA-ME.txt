@@ -1,0 +1,14 @@
+GERADOR DE JOGOS LOTERICOS v1.0
+===============================
+Como gerar o .exe (uma vez, no Windows):
+  1. Instale o Python 3.10+ (python.org) marcando "Add Python to PATH".
+  2. Deixe gerador_loterias.py e build_exe.bat na mesma pasta.
+  3. De dois cliques em build_exe.bat.
+  4. O arquivo dist\GeradorLoterias.exe e o aplicativo. Copie so ele para as outras maquinas.
+
+Uso:
+  - Escolha o jogo, informe o concurso e a quantidade de jogos, clique em GERAR JOGOS.
+  - Na primeira execucao de cada jogo ele baixa os resultados (precisa de internet).
+    Depois fica em cache em: C:\Users\SEU_USUARIO\.gerador_loterias
+  - Se o concurso informado ja foi sorteado, o app faz um teste retroativo
+    (usa so dados anteriores a ele) e marca os acertos em amarelo.
