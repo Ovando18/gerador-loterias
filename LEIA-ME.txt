@@ -31,3 +31,24 @@ CONFERIR JOGOS (botao "CONFERIR" no topo)
   - Faixas: Mega (quadra/quina/sena), Lotofacil (11 a 15 pontos), Quina (duque a quina).
     O app mostra acertos e faixa, nao valores em R$.
   - "Salvar jogos..." guarda seus jogos em JSON/CSV/TXT (pasta sugerida: .gerador_loterias\meus_jogos).
+
+VERSAO WEB (STREAMLIT)
+----------------------
+  Arquivos: app_streamlit.py, requirements.txt, .streamlit\config.toml
+  Usa o mesmo motor do aplicativo desktop (gerador_loterias.py): mesmos calculos, mesmas abas
+  (Gerar / Conferir), importacao dos seus jogos (json, csv, txt) e downloads TXT/CSV.
+
+  Rodar no seu computador:  de dois cliques em executar_streamlit.bat
+                            (ou: pip install -r requirements.txt  e  python -m streamlit run app_streamlit.py)
+
+  Publicar (Streamlit Community Cloud):
+    1. Em share.streamlit.io, "Create app", escolha este repositorio, branch main,
+       arquivo principal app_streamlit.py.
+    2. (Recomendado) Gere o historico para o repositorio, para o app nao depender da API da Caixa
+       no servidor:   python atualizar_dados.py   e depois envie a pasta dados/ ao GitHub.
+    3. (Opcional) Para pedir senha: em Settings > Secrets do app, coloque   senha_app = "sua-senha"
+    4. Se o servidor nao conseguir baixar os resultados, use "Importar historico (plano B)" na barra
+       lateral enviando a planilha de resultados da Caixa (.xlsx) de cada jogo.
+
+  Privacidade: se o repositorio for publico, a pasta meus_jogos/ e o codigo ficam publicos.
+  Os jogos digitados no app ficam apenas na sessao do navegador.

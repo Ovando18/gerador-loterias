@@ -550,6 +550,111 @@ def buscar_resultado(chave, concurso, draws=None):
                   f"Se ainda não foi sorteado, tente após o sorteio; senão digite as dezenas manualmente.")
 
 
+def texto_geracao(r, csv=False):
+    """Texto (ou CSV) dos jogos gerados — usado pelo app desktop e pelo web."""
+    if not r:
+        return ""
+    cfg = JOGOS[r["chave"]]
+    sep = ";" if csv else " - "
+    linhas = []
+    if not csv:
+        linhas.append(f"{cfg['nome']} — concurso {r['concurso']} — gerado em {r['gerado_em']:%d/%m/%Y %H:%M}")
+        linhas.append("Melhores dezenas: " + ", ".join(f"{n:02d}" for n, _ in r["ranking"]))
+        linhas.append("")
+    else:
+        linhas.append("jogo;" + ";".join(f"d{i + 1}" for i in range(cfg["dezenas"])) + ";soma;impares;pontuacao")
+    for i, j in enumerate(r["jogos"], 1):
+        d = sep.join(f"{n:02d}" for n in j["dezenas"])
+        if csv:
+            linhas.append(f"{i};{d};{j['soma']};{j['impares']};{j['score'] * 100:.0f}")
+        else:
+            extra = f"   (acertos: {j['acertos']})" if "acertos" in j else ""
+            linhas.append(f"Jogo {i:02d}: {d}{extra}")
+    return "\n".join(linhas)
+
+
+# ----------------------------------------------------------------------------
+# HISTÓRICO IMPORTADO (plano B quando a internet/API da Caixa não está disponível)
+# ----------------------------------------------------------------------------
+def _linhas_para_sorteios(linhas, chave):
+    """linhas: lista de listas de células. Procura o cabeçalho com 'Concurso' e colunas 'Bola N'
+    (formato da planilha de resultados da Caixa)."""
+    cfg = JOGOS[chave]
+    cab, ini = None, 0
+    for i, l in enumerate(linhas):
+        cel = [str(c).strip().lower() if c is not None else "" for c in l]
+        if "concurso" in cel and any(re.fullmatch(r"bola\s*\d+", c) for c in cel):
+            cab, ini = cel, i + 1
+            break
+    if cab is None:
+        raise ValueError("Não encontrei as colunas 'Concurso' e 'Bola1…BolaN' no arquivo.")
+    ic = cab.index("concurso")
+    ib = [k for k, c in enumerate(cab) if re.fullmatch(r"bola\s*\d+", c)]
+    idt = next((k for k, c in enumerate(cab) if c.startswith("data")), None)
+    saida = []
+    for l in linhas[ini:]:
+        try:
+            num = int(float(str(l[ic]).strip()))
+            dez = sorted(int(float(str(l[k]).strip())) for k in ib if k < len(l) and str(l[k]).strip() not in ("", "None"))
+        except (ValueError, TypeError, IndexError):
+            continue
+        if len(dez) != cfg["dezenas"] or len(set(dez)) != len(dez) or not all(1 <= x <= cfg["universo"] for x in dez):
+            continue
+        data = str(l[idt]).split(" ")[0] if idt is not None and idt < len(l) and l[idt] is not None else ""
+        saida.append({"concurso": num, "data": data, "dezenas": dez})
+    return saida
+
+
+def ler_historico_arquivo(caminho, chave):
+    """Importa histórico de resultados: .xlsx/.csv (planilha da Caixa) ou .json (lista de concursos)."""
+    ext = os.path.splitext(caminho)[1].lower()
+    cfg = JOGOS[chave]
+    if ext == ".json":
+        with open(caminho, "r", encoding="utf-8-sig") as f:
+            d = json.load(f)
+        lista = d if isinstance(d, list) else d.get("concursos", d.get("resultados", []))
+        out = []
+        for item in lista:
+            p = parse_sorteio(item)
+            if p and len(p["dezenas"]) == cfg["dezenas"] and all(1 <= x <= cfg["universo"] for x in p["dezenas"]):
+                out.append(p)
+    elif ext in (".xlsx", ".xlsm"):
+        try:
+            import openpyxl
+        except ImportError:
+            raise RuntimeError("Para ler .xlsx instale o pacote openpyxl (pip install openpyxl).")
+        wb = openpyxl.load_workbook(caminho, read_only=True, data_only=True)
+        out = []
+        for ws in wb.worksheets:
+            try:
+                out = _linhas_para_sorteios([list(r) for r in ws.iter_rows(values_only=True)], chave)
+                if out:
+                    break
+            except ValueError:
+                continue
+        wb.close()
+    elif ext == ".csv":
+        with open(caminho, "r", encoding="utf-8-sig", errors="replace") as f:
+            bruto = f.read()
+        sep = ";" if bruto.count(";") >= bruto.count(",") else ","
+        out = _linhas_para_sorteios([l.split(sep) for l in bruto.splitlines()], chave)
+    else:
+        raise ValueError("Formato não suportado. Use .xlsx, .csv ou .json.")
+    if not out:
+        raise ValueError(f"Nenhum concurso válido de {cfg['nome']} encontrado no arquivo "
+                         f"(esperado {cfg['dezenas']} dezenas entre 1 e {cfg['universo']}).")
+    return sorted({d["concurso"]: d for d in out}.values(), key=lambda d: d["concurso"])
+
+
+def mesclar_historico(chave, novos):
+    """Junta concursos importados ao cache local (os importados prevalecem) e salva."""
+    base = {d["concurso"]: d for d in carregar_cache(chave)}
+    base.update({d["concurso"]: d for d in novos})
+    lista = sorted(base.values(), key=lambda d: d["concurso"])
+    salvar_cache(chave, lista)
+    return lista
+
+
 def texto_conferencia(conf, concurso, so_premiados=False, csv=False):
     cfg = JOGOS[conf["chave"]]
     itens = [x for x in conf["itens"] if x["faixa"]] if so_premiados else conf["itens"]
@@ -1353,26 +1458,7 @@ def rodar_gui():
 
         # ---------- exportação ----------
         def _texto(self, csv=False):
-            r = self.resultado
-            if not r:
-                return ""
-            cfg = JOGOS[r["chave"]]
-            sep = ";" if csv else " - "
-            linhas = []
-            if not csv:
-                linhas.append(f"{cfg['nome']} — concurso {r['concurso']} — gerado em {r['gerado_em']:%d/%m/%Y %H:%M}")
-                linhas.append("Melhores dezenas: " + ", ".join(f"{n:02d}" for n, _ in r["ranking"]))
-                linhas.append("")
-            else:
-                linhas.append("jogo;" + ";".join(f"d{i + 1}" for i in range(cfg["dezenas"])) + ";soma;impares;pontuacao")
-            for i, j in enumerate(r["jogos"], 1):
-                d = sep.join(f"{n:02d}" for n in j["dezenas"])
-                if csv:
-                    linhas.append(f"{i};{d};{j['soma']};{j['impares']};{j['score'] * 100:.0f}")
-                else:
-                    extra = f"   (acertos: {j['acertos']})" if "acertos" in j else ""
-                    linhas.append(f"Jogo {i:02d}: {d}{extra}")
-            return "\n".join(linhas)
+            return texto_geracao(self.resultado, csv)
 
         def _copiar(self):
             t = self._texto()
