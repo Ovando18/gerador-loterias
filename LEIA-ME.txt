@@ -52,3 +52,17 @@ VERSAO WEB (STREAMLIT)
 
   Privacidade: se o repositorio for publico, a pasta meus_jogos/ e o codigo ficam publicos.
   Os jogos digitados no app ficam apenas na sessao do navegador.
+
+ATUALIZACAO AUTOMATICA DOS DADOS (GitHub Actions)
+-------------------------------------------------
+  Arquivo: .github/workflows/atualizar-dados.yml
+  - Roda todo dia as 23:37 (Brasilia) e baixa so os concursos novos para a pasta dados/.
+  - Se houver novidade, faz o commit sozinho (usuario "github-actions[bot]"). O Streamlit Cloud
+    reinicia o app a cada commit, entao ele sempre sobe com os dados do dia.
+  - Rodar na hora: aba Actions do GitHub > "Atualizar resultados (dados/)" > Run workflow.
+  - Se a Caixa nao responder para o servidor do GitHub, a execucao fica VERMELHA (e o GitHub
+    avisa por e-mail) e nenhum arquivo e alterado. Nesse caso gere os dados no seu computador
+    (python atualizar_dados.py) e envie a pasta dados/ ao repositorio.
+  - Na primeira execucao ele baixa o historico inteiro (pode levar varios minutos).
+  - Em repositorio publico, o GitHub desliga agendamentos apos 60 dias sem nenhuma atividade
+    no repositorio (os commits diarios do proprio robo contam como atividade).

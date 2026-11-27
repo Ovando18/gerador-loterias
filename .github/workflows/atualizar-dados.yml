@@ -1,0 +1,43 @@
+name: Atualizar resultados (dados/)
+
+on:
+  schedule:
+    # Todo dia às 02:37 UTC = 23:37 em Brasília, depois dos sorteios da noite.
+    # (o GitHub pode atrasar alguns minutos em horários de pico)
+    - cron: "37 2 * * *"
+  workflow_dispatch:   # permite rodar na mão: aba Actions > "Atualizar resultados" > Run workflow
+
+permissions:
+  contents: write      # necessário para enviar o commit com os dados novos
+
+concurrency:
+  group: atualizar-dados
+  cancel-in-progress: false
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Baixa só os concursos novos. Se não conseguir falar com a Caixa, este passo FALHA
+      # (aparece em vermelho e o GitHub avisa por e-mail), sem alterar nenhum arquivo.
+      - name: Baixar resultados novos
+        run: python atualizar_dados.py
+
+      - name: Salvar no repositório (se houver novidade)
+        run: |
+          if [ -n "$(git status --porcelain dados)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add dados
+            git commit -m "Atualiza resultados (dados/) - $(date -u +%Y-%m-%d)"
+            git push
+          else
+            echo "Sem concursos novos."
+          fi
